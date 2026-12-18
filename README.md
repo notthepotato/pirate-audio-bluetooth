@@ -508,3 +508,7 @@ Made by **potato**.
 [Mopidy](https://mopidy.com/) and [Iris](https://github.com/jaedb/Iris) play the Pi's own music.
 Pimoroni's [Pirate Audio](https://github.com/pimoroni/pirate-audio) software and
 [st7789 library](https://github.com/pimoroni/st7789-python) drive the screen. Each is used under its own license.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The projects listed under Credits keep their own licenses.
