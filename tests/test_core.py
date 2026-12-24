@@ -294,5 +294,25 @@ class SyncWithoutInternet(unittest.TestCase):
             self.assertFalse(syncer._due(entry))
 
 
+class OddNamesOnTheScreen(unittest.TestCase):
+    """A song title with a line break in it used to freeze the screen on the song before."""
+
+    def test_every_screen_draws(self):
+        try:
+            from pirate_bluetooth.screen import Renderer
+        except ImportError:
+            self.skipTest("needs Pillow")
+        from pirate_bluetooth.view import View
+        renderer = Renderer()
+        for odd in ("Song\nLive", "Song\r\n", "caf\udce9", "a\u2028b", "tab\tnul\0"):
+            rows = [{"kind": "track", "label": odd}, {"kind": "dir", "label": odd, "value": odd}]
+            for kind in ("idle", "playing", "connected", "pairing", "confirm", "info", "menu", "pi_idle", "handback"):
+                with self.subTest(kind=kind, odd=odd):
+                    frame = renderer.render(View(
+                        kind=kind, title=odd, artist=odd, album=odd, phone=odd, last_phone=odd, name=odd, badge=odd,
+                        info=[(odd, odd)], menu=rows, menu_total=2, menu_note=odd, overlay=("toast", odd)))
+                    self.assertEqual(frame.size, (240, 240))
+
+
 if __name__ == "__main__":
     unittest.main()

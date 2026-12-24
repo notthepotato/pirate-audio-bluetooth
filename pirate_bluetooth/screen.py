@@ -8,6 +8,7 @@ import colorsys
 import hashlib
 import logging
 import os
+from dataclasses import fields, replace
 from typing import List, Tuple
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -72,6 +73,25 @@ class Fonts:
                 except TypeError:  # Pillow < 10.1 has no sized default font
                     self._cache[key] = ImageFont.load_default()
         return self._cache[key]
+
+
+_PATHS = ("art", "menu_icon", "icon")  # file names, not words: these stay as they are
+
+
+def _one_line(value):
+    """Song tags, file names and phone names can hold line breaks or broken letters, which PIL can't draw."""
+    if isinstance(value, str):
+        text = value.encode("utf-8", "replace").decode("utf-8")
+        return " ".join(text.splitlines()).replace("\t", " ").replace("\0", "") if not text.isprintable() else text
+    if isinstance(value, dict):
+        return {k: v if k in _PATHS else _one_line(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_one_line(v) for v in value)
+    return value
+
+
+def _drawable(view: View) -> View:
+    return replace(view, **{f.name: _one_line(getattr(view, f.name)) for f in fields(view) if f.name not in _PATHS})
 
 
 def _text_width(draw, text, font) -> float:
@@ -235,6 +255,7 @@ class Renderer:
 
     # -- frames ---------------------------------------------------------------------
     def render(self, view: View) -> Image.Image:
+        view = _drawable(view)
         frame = {
             "playing": self._now_playing,
             "connected": self._connected,
