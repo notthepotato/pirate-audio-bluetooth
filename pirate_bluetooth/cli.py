@@ -17,7 +17,7 @@ import time
 
 from gi.repository import Gio, GLib
 
-from . import mopidyconf, network
+from . import mopidyconf, network, settingsfile
 from .system import restart_mopidy_keeping_queue
 from .upload import _mopidy_execstart, mopidy_config_files, mopidy_library_enabled
 
@@ -69,17 +69,14 @@ class Bluez:
 
 
 def upload_port():
-    cfg = configparser.ConfigParser(interpolation=None)
-    cfg.read(SETTINGS)
-    return cfg.getint("upload", "port", fallback=6681)
+    return settingsfile.load(SETTINGS, {"upload": {"port": "6681"}}).getint("upload", "port")
 
 
 def phone_art_status():
     """How the phone's album art gets to the screen, in a few words."""
-    cfg = configparser.ConfigParser(interpolation=None)
-    cfg.read(SETTINGS)
-    online = cfg.getboolean("bluetooth", "art_lookup", fallback=True)
-    over_bt = cfg.getboolean("bluetooth", "phone_art", fallback=True)
+    cfg = settingsfile.load(SETTINGS, {"bluetooth": {"art_lookup": "yes", "phone_art": "yes"}})
+    online = cfg.getboolean("bluetooth", "art_lookup")
+    over_bt = cfg.getboolean("bluetooth", "phone_art")
     fallback = "looked up online" if online else "none (art_lookup = no)"
     if not over_bt:
         return f"{fallback} (phone_art = no)"
@@ -195,8 +192,7 @@ def cmd_library(args):
     running = subprocess.run(["systemctl", "--user", "is-active", "mopidy"], capture_output=True,
                              text=True).stdout.strip() == "active"
     if running:
-        cfg = configparser.ConfigParser(interpolation=None)
-        cfg.read(SETTINGS)
+        cfg = settingsfile.load(SETTINGS, {})
         print("Restarting Mopidy (its queue is put back afterwards)…")
         restart_mopidy_keeping_queue(cfg.get("mopidy", "rpc_url", fallback="http://127.0.0.1:6680/mopidy/rpc"))
     else:
@@ -599,8 +595,7 @@ def cmd_screen_test(args):
     venv_python = os.path.join(APP_DIR, "venv", "bin", "python")
     if not os.path.exists(venv_python):
         sys.exit("The add-on's Python environment is missing; run install.sh again.")
-    cfg = configparser.ConfigParser(interpolation=None)
-    cfg.read(SETTINGS)
+    cfg = settingsfile.load(SETTINGS, {})
     y_pin = cfg.get("buttons", "y_pin", fallback="24")
     rotation = cfg.get("display", "rotation", fallback="90")
     was_active = _run(["systemctl", "--user", "is-active", "pirate-bluetooth"])[1] == "active"

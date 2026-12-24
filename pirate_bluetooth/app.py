@@ -10,7 +10,6 @@ Two ways to share the Pirate Audio with Pimoroni's Mopidy setup:
 """
 
 import argparse
-import configparser
 import getpass
 import logging
 import os
@@ -20,7 +19,7 @@ import time
 
 from gi.repository import GLib
 
-from . import __version__, mopidyconf, network
+from . import __version__, mopidyconf, network, settingsfile
 from .art import ArtLoader
 from .bluetooth import BluetoothClient
 from .menu import Item, Menu, Page, scroll_step
@@ -61,29 +60,7 @@ REPEAT_LABELS = {"off": "Off", "all": "All", "one": "One song"}
 
 
 def load_config(path):
-    cfg = configparser.ConfigParser(interpolation=None, strict=False)  # a name may have a % in it
-    cfg.read_dict(DEFAULTS)
-    if path and os.path.exists(path):
-        try:
-            cfg.read(path, encoding="utf-8")
-        except (configparser.Error, UnicodeDecodeError) as err:
-            log.warning("Part of %s couldn't be read: %s", path, err)
-    # A typing mistake in one setting mustn't keep the screen from starting
-    for section, keys in DEFAULTS.items():
-        for key, default in keys.items():
-            if default in ("yes", "no"):
-                check = cfg.getboolean
-            elif default.isdigit() or key == "hold_time":
-                check = cfg.getfloat if key in FLOAT_SETTINGS else cfg.getint
-            else:
-                continue
-            try:
-                check(section, key)
-            except ValueError:
-                log.warning("settings.ini: %s = %s isn't something it understands; using %s",
-                            key, cfg.get(section, key), default)
-                cfg.set(section, key, default)
-    return cfg
+    return settingsfile.load(path, DEFAULTS, FLOAT_SETTINGS)
 
 
 class RecordRenderer:
@@ -1036,7 +1013,7 @@ class App:
         self.pi.run(self._pi_after_dac, fn, *args)
 
     def menu_add_to_queue(self, item):
-        if item is None or item.kind not in ("track", "dir") or not self.pi:
+        if item is None or item.kind not in ("track", "dir") or not self.pi or item.load == ("network",):
             return
 
         def job():

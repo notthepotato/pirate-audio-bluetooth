@@ -356,8 +356,8 @@ class LibraryIndex:
                     title, artist, album = _guess_from_path(rel)
                     found.append({"rel": rel, "path": full, "title": title, "artist": artist, "album": album,
                                   "length": None, "tagged": False,
-                                  "local_uri": "local:track:" + urllib.parse.quote(rel),
-                                  "uri": "file://" + urllib.parse.quote(full)})
+                                  "local_uri": "local:track:" + urllib.parse.quote(os.fsencode(rel)),
+                                  "uri": "file://" + urllib.parse.quote(os.fsencode(full))})
         self.source = "files"
         if self.rpc and found:
             try:
@@ -569,8 +569,15 @@ def clean_name(name):
     return re.sub(r"\s+", " ", name)[:80] or "Apple Music playlist"
 
 
-def save_playlist(name, songs, rpc=None, music_dir="~/Music"):
-    """Save songs [{uri, title, artist}] as a playlist. Returns (where, how many, name, playlist URI)."""
+def playlist_file(name, music_dir="~/Music"):
+    """Where a playlist goes when Mopidy can't save it itself."""
+    return Path(os.path.expanduser(music_dir)) / "Playlists" / f"{clean_name(name)}.m3u8"
+
+
+def save_playlist(name, songs, rpc=None, music_dir="~/Music", file_too=True):
+    """Save songs [{uri, title, artist}] as a playlist. Returns (where, how many, name, playlist URI).
+
+    file_too: if Mopidy doesn't answer, write an .m3u8 file instead (else: PlaylistError)."""
     name = clean_name(name)
     tracks = [{"__model__": "Track", "uri": s["uri"], "name": s.get("title") or "",
                **({"artists": [{"__model__": "Artist", "name": s["artist"]}]} if s.get("artist") else {})}
@@ -587,15 +594,16 @@ def save_playlist(name, songs, rpc=None, music_dir="~/Music"):
                 if saved:
                     return "mopidy", len(tracks), name, saved.get("uri") or playlist.get("uri", "")
         except Exception as err:
-            log.info("Saving the playlist through Mopidy didn't work (%s); writing an .m3u8 file", err)
-    folder = Path(os.path.expanduser(music_dir)) / "Playlists"
-    folder.mkdir(parents=True, exist_ok=True)
+            log.info("Saving the playlist through Mopidy didn't work (%s)", err)
+    if not file_too:
+        raise PlaylistError("Mopidy isn't answering, so the playlist on the Pi will be updated a bit later.")
+    target = playlist_file(name, music_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
     lines = ["#EXTM3U"]
     for t in tracks:
         lines.append(f"#EXTINF:-1,{t['name']}")
         uri = t["uri"]
         lines.append(urllib.parse.unquote(uri[len("file://"):]) if uri.startswith("file://") else uri)
-    target = folder / f"{name}.m3u8"
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return str(target), len(tracks), name, "m3u:" + urllib.parse.quote(target.name)
 

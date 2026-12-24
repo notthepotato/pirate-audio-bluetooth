@@ -17,7 +17,6 @@ what the Wi-Fi does, so the menu and the automatic hotspot never fight over it.
 """
 
 import argparse
-import configparser
 import hashlib
 import logging
 import os
@@ -25,6 +24,7 @@ import secrets
 import subprocess
 import time
 
+from . import settingsfile
 from .system import boot_id, read_json, write_json
 
 log = logging.getLogger("pirate_network")
@@ -117,15 +117,10 @@ def _settings_key(name, password):
 
 
 def load_config(path=SETTINGS):
-    cfg = configparser.ConfigParser(interpolation=None)
-    cfg.read_dict({"wifi": {"hotspot_name": "", "hotspot_password": "", "hotspot_after_minutes": "3",
-                            "retry_wifi_minutes": "5"},
-                   "bluetooth": {"name": "Pirate Audio"}, "upload": {"port": "6681", "enabled": "yes"}})
-    try:
-        cfg.read(path)
-    except configparser.Error as err:
-        log.warning("Couldn't read %s: %s", path, err)
-    return cfg
+    return settingsfile.load(path, {"wifi": {"hotspot_name": "", "hotspot_password": "", "hotspot_after_minutes": "3",
+                                             "retry_wifi_minutes": "5"},
+                                    "bluetooth": {"name": "Pirate Audio"}, "upload": {"port": "6681", "enabled": "yes"}},
+                             floats=("hotspot_after_minutes", "retry_wifi_minutes"))
 
 
 def usb_port_name():

@@ -85,11 +85,11 @@ class Switching(unittest.TestCase):
 
 
 class Settings(unittest.TestCase):
-    def load(self, text):
+    def load(self, text, load_config=app.load_config):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "settings.ini"
             path.write_text(text, encoding="utf-8")
-            return app.load_config(str(path))
+            return load_config(str(path))
 
     def test_percent_and_typing_mistakes(self):
         cfg = self.load("[bluetooth]\nname = 100% Pirate\npair_seconds = lots\nart_lookup = maybe\n"
@@ -99,6 +99,14 @@ class Settings(unittest.TestCase):
         self.assertTrue(cfg.getboolean("bluetooth", "art_lookup"))
         self.assertEqual(cfg.getfloat("display", "sleep_after"), 12.5)
         self.assertEqual(cfg.getint("volume", "step"), 7)
+
+    def test_the_hotspot_service_too(self):
+        cfg = self.load("[wifi]\nhotspot_after_minutes = 3 min\nretry_wifi_minutes = 7.5\n", network.load_config)
+        self.assertEqual(cfg.getfloat("wifi", "hotspot_after_minutes"), 3)
+        self.assertEqual(cfg.getfloat("wifi", "retry_wifi_minutes"), 7.5)
+
+    def test_saved_with_notepad(self):
+        self.assertEqual(self.load("\ufeff[bluetooth]\nname = Car\n").get("bluetooth", "name"), "Car")
 
     def test_broken_file(self):
         self.assertEqual(self.load("nonsense\n[bluetooth\n").get("bluetooth", "name"), "Pirate Audio")
@@ -136,6 +144,47 @@ class PairingCode(unittest.TestCase):
         c = self.client()
         c.stop_pairing()
         c._on_agent.assert_called_once_with("cancel", "", "")
+
+
+class PlayingAList(unittest.TestCase):
+    """Picking a song when some of the list's songs aren't on the Pi any more: Mopidy leaves those out."""
+
+    def play(self, uris, index, gone=()):
+        r = mopidy.MopidyRemote.__new__(mopidy.MopidyRemote)
+        r.rpc = mock.Mock(side_effect=lambda method, **kw: [
+            {"tlid": n, "track": {"uri": u}} for n, u in enumerate(kw["uris"], 1) if u not in gone]
+            if method == "core.tracklist.add" else None)
+        r.play_tracks(uris, index)
+        return r.rpc.call_args.kwargs["tlid"]
+
+    def test_the_song_that_was_picked(self):
+        self.assertEqual(self.play(["a", "b", "c", "d"], 2), 3)
+        self.assertEqual(self.play(["a", "b", "c", "d"], 2, gone={"a"}), 3)
+        self.assertEqual(self.play(["a", "b", "a", "d"], 2), 3)
+        with self.assertRaisesRegex(mopidy.MopidyError, "isn't on the Pi"):
+            self.play(["a", "b", "c"], 1, gone={"b"})
+
+
+class LongPressInTheMenu(unittest.TestCase):
+    def test_the_hotspot_isnt_music(self):
+        a = app.App.__new__(app.App)
+        a.pi = mock.Mock()
+        a.menu_add_to_queue(app.Item("Wi-Fi hotspot", "dir", load=("network",)))
+        a.pi.run.assert_not_called()
+        a.menu_add_to_queue(app.Item("Song", "track", uri="local:track:x"))
+        a.pi.run.assert_called_once()
+
+
+class ArtWhileMopidyIsBusy(unittest.TestCase):
+    def test_asked_again_next_time(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(art.threading, "Thread"):
+            loader = art.ArtLoader(tmp, lambda *_a: None)
+        loader._jobs = mock.Mock(**{"get.side_effect": [
+            ("pi:x", mock.Mock(side_effect=mopidy.MopidyError("busy")), ()),
+            ("pi:y", mock.Mock(return_value=None), ()), KeyboardInterrupt]})
+        with self.assertRaises(KeyboardInterrupt):
+            loader._loop()
+        self.assertEqual(loader._known, {"pi:y": None})
 
 
 class Requests(unittest.TestCase):
@@ -190,6 +239,34 @@ class OtherAlphabets(unittest.TestCase):
             self.assertEqual(len({loader.for_phone(a, b, "") for a, b in albums}), len(albums))
             self.assertEqual(loader.for_phone("Beyoncé", "Lemonade (Deluxe)", ""),
                              loader.for_phone("Beyonce", "Lemonade", ""))
+
+
+class SyncWithoutMopidy(unittest.TestCase):
+    """Right after power-on Mopidy can still be starting."""
+
+    def test_no_second_copy_and_tried_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            music = Path(tmp, "Music")
+            music.mkdir()
+            (music / "Artist - Song.mp3").touch()
+            registry = playsync.Registry(os.path.join(tmp, "playlists.json"))
+            registry.put({"id": "pl.x", "name": "Mix", "sync": True, "mopidy_uri": "m3u:Mix.m3u8", "saved_uris": ["old"],
+                          "last_fetch": time.time(), "tracks": [{"title": "Song", "artist": "Artist", "album": "",
+                                                                 "duration": None, "id": None}]})
+            answers = {"core.playlists.as_list": [{"name": "Mix", "uri": "m3u:Mix.m3u8"}],
+                       "core.playlists.lookup": {"uri": "m3u:Mix.m3u8"}, "core.playlists.save": {"uri": "m3u:Mix.m3u8"}}
+            rpc = mock.Mock(side_effect=OSError("starting"))
+            syncer = playsync.Syncer(registry, playlist.LibraryIndex(str(music), None),
+                                     playlist.Picks(os.path.join(tmp, "picks.json")), rpc, str(music))
+            with mock.patch.object(playlist, "store_links"):
+                entry = syncer.sync("pl.x")
+                self.assertIn("Mopidy", entry["error"])
+                self.assertEqual(entry["saved_uris"], ["old"])
+                self.assertFalse((music / "Playlists").exists())
+                self.assertIn("pl.x", syncer._unsaved)
+                rpc.side_effect = lambda method, **_kw: answers[method]
+                entry = syncer.sync("pl.x")
+            self.assertEqual((entry["error"], len(entry["saved_uris"]), syncer._unsaved), ("", 1, {}))
 
 
 class SyncWithoutInternet(unittest.TestCase):

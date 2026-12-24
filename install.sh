@@ -112,7 +112,7 @@ record_add() { mkdir -p "$CONF_DIR"; printf '%s+=%q\n' "$1" " $2" >> "$RECORD"; 
 # Lines at the end of config.txt belong to its last [section]: make sure that's [all] (every Pi)
 ensure_all_section() {
     local last
-    last="$(grep -E '^[[:space:]]*\[[^]]+\]' "$CONFIG_TXT" | tail -n 1 | tr -d '[:space:]')"
+    last="$(grep -E '^[[:space:]]*\[[^]]+\]' "$CONFIG_TXT" | tail -n 1 | tr -d '[:space:]' || true)"
     if [ -n "$last" ] && [ "$last" != "[all]" ]; then
         printf "%s\n" "[all]" | sudo tee -a "$CONFIG_TXT" >/dev/null
         record_add CONFIG_TXT_ADDED "[all]"
@@ -350,7 +350,7 @@ fi
 # Pimoroni's Mopidy setup
 if $MOPIDY; then
     MOPIDY_PORT="$(awk -F'=' '/^\[/{s=($0=="[http]")} s && $1 ~ /^[[:space:]]*port[[:space:]]*$/ {gsub(/[[:space:]]/,"",$2); print $2}' \
-        "$HOME/.config/mopidy/mopidy.conf" 2>/dev/null | tail -n1)"
+        "$HOME/.config/mopidy/mopidy.conf" 2>/dev/null | tail -n1 || true)"
     MOPIDY_PORT="${MOPIDY_PORT:-6680}"
     # Pimoroni's installer freezes Mopidy's settings at install time; if Mopidy-Local had a hiccup then,
     # it stays switched off and uploaded songs never reach Mopidy's library.

@@ -20,6 +20,7 @@ import configparser
 import hashlib
 import hmac
 import ipaddress
+import itertools
 import json
 import logging
 import mimetypes
@@ -143,33 +144,42 @@ class MusicStore:
             raise UploadError(411, "The browser didn't say how big the file is.")
         if length > self.max_file_bytes:
             raise UploadError(413, f"Too big: files can be up to {self.max_file_bytes // 2**20} MB.")
-        if self.free_bytes() - length < self.keep_free_bytes:
-            raise UploadError(507, "Not enough free space on the Pi for this file.")
         parent = self.root.joinpath(*parts[:-1])
         if not self._inside_root(parent):
             raise UploadError(400, "That folder is outside the music folder.")
         return parts, kind, parent
 
+    def _check_space(self, length: int):
+        if self.free_bytes() - length < self.keep_free_bytes:
+            raise UploadError(507, "Not enough free space on the Pi for this file.")
+
+    def _same_file(self, parent: Path, name: str, length: int):
+        """The copy of this upload that's on the Pi already (perhaps as "Song (2).mp3"), or None."""
+        for candidate in self._names(parent, name):
+            if candidate in self._reserved:
+                continue
+            if not candidate.exists():
+                return None
+            if candidate.is_file() and candidate.stat().st_size == length:
+                return candidate
+
     def already_there(self, raw_path: str, length: int) -> bool:
         parts, _kind, parent = self.check(raw_path, length)
-        target = parent / parts[-1]
-        return target.is_file() and target.stat().st_size == length
+        if self._same_file(parent, parts[-1], length):
+            return True
+        self._check_space(length)
+        return False
 
     def save(self, raw_path: str, length: int, read) -> dict:
         """Stream `length` bytes from read(n) into the music folder. Returns what happened."""
         parts, kind, parent = self.check(raw_path, length)
-        parent.mkdir(parents=True, exist_ok=True)
-        if not self._inside_root(parent):  # a symlink inside Music could point elsewhere
-            raise UploadError(400, "That folder is outside the music folder.")
-
         name = parts[-1]
         with self._lock:
-            target = parent / name
-            if (target not in self._reserved and target.is_file()
-                    and target.stat().st_size == length):
-                skip = True
-            else:
-                skip = False
+            target = self._same_file(parent, name, length)
+            skip = target is not None
+            if not skip:
+                self._check_space(length)
+                parent.mkdir(parents=True, exist_ok=True)
                 target = self._free_name(parent, name)
                 self._reserved.add(target)  # no other upload may pick this name until we're done
         if skip:
@@ -228,13 +238,16 @@ class MusicStore:
                 break
             remaining -= len(chunk)
 
-    def _free_name(self, parent: Path, name: str) -> Path:
+    @staticmethod
+    def _names(parent: Path, name: str):
+        """Song.mp3, Song (2).mp3, Song (3).mp3, ..."""
         stem, ext = os.path.splitext(name)
-        candidate, n = parent / name, 2
-        while candidate.exists() or candidate in self._reserved:
-            candidate = parent / f"{stem} ({n}){ext}"
-            n += 1
-        return candidate
+        yield parent / name
+        for n in itertools.count(2):
+            yield parent / f"{stem} ({n}){ext}"
+
+    def _free_name(self, parent: Path, name: str) -> Path:
+        return next(p for p in self._names(parent, name) if not p.exists() and p not in self._reserved)
 
     def _rel(self, path: Path) -> str:
         return str(path.relative_to(self.root))
@@ -244,6 +257,12 @@ class MusicStore:
         """A file or folder inside the music folder ("" = the music folder itself), or UploadError 404."""
         parts = clean_relative_path(raw_path) if raw_path.strip("/ ") else []
         target = self.root.joinpath(*parts)
+        if not target.exists():
+            # Copied here another way (a Mac over SSH, an old USB stick), a name can be spelled in a way uploads
+            # never are. listing() gave it out as it is, so take it as it is.
+            exact = [p for p in raw_path.split("/") if p]
+            if not any(p.startswith(".") or "\x00" in p for p in exact):
+                target = self.root.joinpath(*exact)
         ok = self._inside_root(target) and (target.is_dir() if folder else target.is_file())
         if not ok or (not folder and os.path.splitext(target.name)[1].lower() not in AUDIO_EXTS | EXTRA_EXTS):
             raise UploadError(404, "That isn't on the Pi (any more?).")
@@ -303,7 +322,7 @@ class MusicStore:
         count = 0
         with zipfile.ZipFile(_Unseekable(out), "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
             for path, _size in self._music_files(folder):
-                arcname = "/".join((top, *path.relative_to(folder).parts))
+                arcname = _readable("/".join((top, *path.relative_to(folder).parts)))
                 try:
                     info = zipfile.ZipInfo.from_file(path, arcname, strict_timestamps=False)
                     src = open(path, "rb")
@@ -338,6 +357,12 @@ class MusicStore:
                   "recent": [{"path": self._rel(p), "added": int(m)} for m, p in found[:limit]]}
         self._recent_cache = (time.monotonic(), result)
         return result
+
+
+def _readable(name: str) -> str:
+    """A name with bytes that aren't UTF-8 in it (from an old disk or zip), with ? for those: one file named
+    like that mustn't stop a whole folder's download."""
+    return name.encode("utf-8", "replace").decode("utf-8")
 
 
 def _sort_key(name: str):
@@ -386,6 +411,7 @@ class _Chunked:
 
 def content_disposition(name: str) -> str:
     """attachment; with a plain-ASCII fallback name for old browsers and the real (UTF-8) name for the rest."""
+    name = _readable(name)
     plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
     plain = re.sub(r'[^A-Za-z0-9 ._()\-]', "_", plain).strip() or "download"
     return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{urllib.parse.quote(name, safe='')}"
@@ -1166,11 +1192,7 @@ def install_id(path=os.path.expanduser("~/.local/state/pirate-bluetooth/install-
 
 
 def load_config(path):
-    cfg = configparser.ConfigParser(interpolation=None)  # a password may have a % in it
-    cfg.read_dict(DEFAULTS)
-    if path and os.path.exists(path):
-        cfg.read(path)
-    return cfg
+    return settingsfile.load(path, DEFAULTS, floats=("scan_delay", "sync_hours"))
 
 
 def mopidy_http_port():

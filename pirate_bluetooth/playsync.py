@@ -32,6 +32,7 @@ ICON_SIZE = 300
 MAX_ICON_BYTES = 10 * 2**20
 RETRY_S = 15 * 60  # Apple couldn't be reached (the Pi is offline?): try again after this long, then twice as long...
 REFETCH_MIN_S = 3600  # never read the same Apple playlist more often than this (except "Sync now")
+RETRY_SAVE_S = 5 * 60  # Mopidy didn't answer (still starting after power-on?): save the playlist again after this long
 AFTER_UPLOAD_S = float(os.environ.get("PIRATE_SYNC_QUIET", "45"))  # quiet time after the last upload (env: tests)
 
 
@@ -180,6 +181,7 @@ class Syncer:
         self._lock = threading.Lock()  # one sync at a time
         self._library_changed_at = 0.0
         self._failed = {}  # playlist id -> (tries that failed in a row, when to try again)
+        self._unsaved = {}  # playlist id -> when to try saving it in Mopidy again
         self._stop = threading.Event()
         self._wake = threading.Event()
 
@@ -212,7 +214,7 @@ class Syncer:
                 if not entry.get("sync") or self._stop.is_set():
                     continue
                 due = self._due(entry)
-                if due or changed > matched_for:
+                if due or changed > matched_for or time.monotonic() >= self._unsaved.get(entry["id"], float("inf")):
                     try:
                         self.sync(entry["id"], refetch=due)
                     except Exception:
@@ -271,9 +273,21 @@ class Syncer:
                        "last_check": time.time(), "error": error}
             if uris != entry.get("saved_uris") or not entry.get("mopidy_uri"):
                 if songs:
-                    _where, _n, name, uri = pl.save_playlist(entry["name"], songs, self.rpc, self.music_dir)
-                    changes.update(saved_uris=uris, mopidy_uri=uri, name=name)
-                    log.info("Playlist %r on the Pi now has %d songs", name, len(songs))
+                    # A playlist that's in Mopidy stays there: with Mopidy still starting up, a second copy as a
+                    # file would only get in the way.
+                    in_mopidy = entry.get("mopidy_uri") and not pl.playlist_file(entry["name"], self.music_dir).exists()
+                    try:
+                        _where, _n, name, uri = pl.save_playlist(entry["name"], songs, self.rpc, self.music_dir,
+                                                                 file_too=not in_mopidy)
+                    except pl.PlaylistError as err:
+                        self._unsaved[playlist_id] = time.monotonic() + RETRY_SAVE_S
+                        changes["error"] = error or str(err)
+                    else:
+                        self._unsaved.pop(playlist_id, None)
+                        changes.update(saved_uris=uris, mopidy_uri=uri, name=name)
+                        log.info("Playlist %r on the Pi now has %d songs", name, len(songs))
+            else:
+                self._unsaved.pop(playlist_id, None)
             unresolved = [r for r in rows if r["status"] != "on_pi"]
             old_links = {m["key"]: m.get("links") for m in entry.get("missing") or [] if m.get("links")}
             fresh = [r for r in unresolved if r["key"] not in old_links]

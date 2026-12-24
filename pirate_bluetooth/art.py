@@ -117,18 +117,18 @@ class ArtLoader:
             else:
                 try:
                     path = fn(key, *args)
-                except Exception:
-                    log.exception("Album art lookup failed")
+                except Exception as err:  # e.g. Mopidy was too busy to answer: ask again the next time it plays
+                    log.info("Album art lookup didn't work: %s", err)
                     path = None
-                if path or not key.startswith("phone:"):
-                    self._known[key] = path
+                else:
+                    if path or not key.startswith("phone:"):
+                        self._known[key] = path
             GLib.idle_add(self._deliver, key, path)
 
     def _deliver(self, key, path):
         self._pending.discard(key)
         self._on_ready(key, path)
         return False
-
 
     def _cache_path(self, key, ext=".jpg"):
         return os.path.join(self.cache_dir, hashlib.sha1(key.encode()).hexdigest() + ext)

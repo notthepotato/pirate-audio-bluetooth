@@ -252,7 +252,12 @@ class MopidyRemote:
         added = self.rpc("core.tracklist.add", uris=uris, timeout=120) or []
         if not added:
             raise MopidyError("Mopidy couldn't add those songs")
-        target = added[min(index, len(added) - 1)]
+        # Mopidy leaves out songs that are gone, so count: the 2nd time this song is in the list, say
+        nth = uris[:index].count(uris[index])
+        same = [tl for tl in added if (tl.get("track") or {}).get("uri") == uris[index]]
+        if not same:
+            raise MopidyError("That song isn't on the Pi any more")
+        target = same[min(nth, len(same) - 1)]
         self.rpc("core.playback.play", tlid=target["tlid"])
         self._options = {}
         return len(added)

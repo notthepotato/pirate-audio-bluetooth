@@ -7,8 +7,11 @@ page applies its own settings straight away.
 """
 
 import configparser
+import logging
 import os
 import re
+
+log = logging.getLogger(__name__)
 
 SETTINGS = os.path.expanduser("~/.config/pirate-bluetooth/settings.ini")
 
@@ -66,12 +69,38 @@ def _key(section, key):
     return f"{section}.{key}"
 
 
+def load(path, defaults, floats=()):
+    """settings.ini on top of defaults ({section: {key: text}}). A typing mistake in one setting must never
+    keep a part of the add-on from starting, so numbers and yes/no settings that make no sense go back to
+    their default. floats: the settings that may have decimals."""
+    cfg = configparser.ConfigParser(interpolation=None, strict=False)  # a name or password may have a % in it
+    cfg.read_dict(defaults)
+    if path and os.path.exists(path):
+        try:
+            cfg.read(path, encoding="utf-8-sig")  # (-sig: Windows' Notepad may put a mark at the start)
+        except (configparser.Error, UnicodeDecodeError, OSError) as err:
+            log.warning("Part of %s couldn't be read: %s", path, err)
+    for section, keys in defaults.items():
+        for key, default in keys.items():
+            if default in ("yes", "no"):
+                check = cfg.getboolean
+            elif key in floats:
+                check = cfg.getfloat
+            elif default.isdigit():
+                check = cfg.getint
+            else:
+                continue
+            try:
+                check(section, key)
+            except ValueError:
+                log.warning("settings.ini: %s = %s isn't something it understands; using %s",
+                            key, cfg.get(section, key), default)
+                cfg.set(section, key, default)
+    return cfg
+
+
 def read(path=SETTINGS):
-    cfg = configparser.ConfigParser(interpolation=None, strict=False)
-    try:
-        cfg.read(path, encoding="utf-8")
-    except configparser.Error:
-        pass
+    cfg = load(path, {})
     return {_key(s, k): cfg.get(s, k, fallback=extra.get("default", "")).strip()
             for _g, s, k, _kind, _l, _h, extra in FIELDS}
 
@@ -148,7 +177,7 @@ def validate(changes, may_change_wifi=True):
 def write(changes, path=SETTINGS):
     """Put the new values into settings.ini, line by line, keeping everything else as it was."""
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:
             lines = fh.read().splitlines()
     except FileNotFoundError:
         lines = []

@@ -125,6 +125,31 @@ class Uploads(Base):
         self.handler.store.keep_free_bytes = 2**60
         self.assertEqual(self.put("a.mp3", b"x")[0], 507)
 
+    def test_full_card_with_the_song_on_it(self):
+        (self.music / "a.mp3").write_bytes(b"12345")
+        self.handler.store.keep_free_bytes = 2**60
+        self.assertEqual(self.ask("GET", "/api/check?path=a.mp3&size=5")[1], {"ok": True, "exists": True})
+        self.assertEqual(self.ask("GET", "/api/check?path=b.mp3&size=5")[1]["status"], 507)
+
+    def test_the_same_song_again(self):
+        for body in (b"one", b"other", b"other", b"one"):
+            self.assertEqual(self.put("a.mp3", body)[0], 200)
+        self.assertEqual(sorted(p.name for p in self.music.iterdir()), ["a (2).mp3", "a.mp3"])
+
+    def test_names_uploads_dont_make(self):
+        """Copied from a Mac over SSH (an e and an accent), or from an old zip (not UTF-8 at all)."""
+        (self.music / "Beyonce\u0301").mkdir()
+        (self.music / "Beyonce\u0301" / "De\u0301ja\u0300 Vu.mp3").write_bytes(b"song")
+        with open(os.path.join(os.fsencode(self.music), b"caf\xe9.mp3"), "wb") as fh:
+            fh.write(b"old")
+        folder = self.ask("GET", "/api/browse?path=")[1]["folders"][0]["name"]
+        song = self.ask("GET", "/api/browse?path=" + quote(folder))[1]["files"][0]["name"]
+        self.assertEqual(self.ask("GET", "/api/download?path=" + quote(f"{folder}/{song}"))[1], b"song")
+        status, data = self.ask("GET", "/api/zip?path=")
+        self.assertEqual((status, len(zipfile.ZipFile(io.BytesIO(data)).namelist())), (200, 2))
+        self.assertEqual(len(self.handler.index.entries()), 2)
+        self.assertEqual(self.ask("GET", "/api/download?path=" + quote("x/../../secret.mp3"))[0], 400)
+
     def test_cut_off_upload_leaves_nothing(self):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         c.putrequest("PUT", "/api/upload?path=half.mp3")

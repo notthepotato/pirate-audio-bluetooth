@@ -43,6 +43,11 @@ $Exts = @(".mp3", ".m4a", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wav", ".ai
           ".wv", ".mka", ".alac", ".jpg", ".jpeg", ".png", ".m3u", ".m3u8")
 New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
 $Pi = $Pi.TrimEnd("/")
+# "powershell -File" hands over -Folders "A","B" as one text with a comma in it
+if ($Folders) {
+    $Folders = @($Folders | ForEach-Object { if (Test-Path -LiteralPath $_) { $_ } else { $_ -split "," } } |
+        ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ })
+}
 
 function Write-Log([string]$Text) {
     $line = "{0}  {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Text
@@ -88,7 +93,7 @@ if ($Install) {
     $copy = Join-Path $AppDir "pirate-sync.ps1"
     if ($PSCommandPath -ne $copy) { Copy-Item -Force $PSCommandPath $copy }
     $args2 = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$copy`" -Pi `"$Pi`" -EverySeconds $EverySeconds"
-    if ($Folders) { $args2 += " -Folders " + (($Folders | ForEach-Object { "`"$_`"" }) -join ",") }
+    if ($Folders) { $args2 += " -Folders " + (($Folders | ForEach-Object { "`"$($_ -replace '\\$', '\.')`"" }) -join ",") }  # ("D:\" would escape the quote)
     $shell = New-Object -ComObject WScript.Shell
     $lnk = $shell.CreateShortcut($Shortcut)
     $lnk.TargetPath = Join-Path $PSHOME "powershell.exe"
@@ -163,7 +168,9 @@ function Sync-Once($Watch, $Sent) {
                 $check = Invoke-Pi "GET" ("/api/check?path=$q&size=" + $f.Length) $null
                 if ($check.Status -eq 401) { Write-Log "The music page needs a password: run this again with -Password"; return -1 }
                 if ($check.Status -ne 200) { Write-Log "The Pi answered $($check.Status) for $rel"; continue }
-                if (-not $check.Data.ok) {
+                if (-not $check.Data.ok -and $check.Data.status -eq 507) {
+                    Write-Log "No room on the Pi for $rel; trying again later"; continue
+                } elseif (-not $check.Data.ok) {
                     Write-Log "Skipped $rel - $($check.Data.error)"
                 } elseif ($check.Data.exists) {
                     # already on the Pi
