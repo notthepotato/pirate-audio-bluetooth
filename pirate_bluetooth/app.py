@@ -42,6 +42,7 @@ DEFAULTS = {
     "mopidy": {"handoff": "auto", "rpc_url": "http://127.0.0.1:6680/mopidy/rpc"},
     "upload": {"enabled": "yes", "port": "6681"},
 }
+FLOAT_SETTINGS = ("sleep_after", "handback_after", "boot_wait", "hold_time")
 
 STATE_DIR = os.path.join(os.path.expanduser("~"), ".local", "state", "pirate-bluetooth")
 CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "pirate-bluetooth")
@@ -60,10 +61,28 @@ REPEAT_LABELS = {"off": "Off", "all": "All", "one": "One song"}
 
 
 def load_config(path):
-    cfg = configparser.ConfigParser()
+    cfg = configparser.ConfigParser(interpolation=None, strict=False)  # a name may have a % in it
     cfg.read_dict(DEFAULTS)
     if path and os.path.exists(path):
-        cfg.read(path)
+        try:
+            cfg.read(path, encoding="utf-8")
+        except (configparser.Error, UnicodeDecodeError) as err:
+            log.warning("Part of %s couldn't be read: %s", path, err)
+    # A typing mistake in one setting mustn't keep the screen from starting
+    for section, keys in DEFAULTS.items():
+        for key, default in keys.items():
+            if default in ("yes", "no"):
+                check = cfg.getboolean
+            elif default.isdigit() or key == "hold_time":
+                check = cfg.getfloat if key in FLOAT_SETTINGS else cfg.getint
+            else:
+                continue
+            try:
+                check(section, key)
+            except ValueError:
+                log.warning("settings.ini: %s = %s isn't something it understands; using %s",
+                            key, cfg.get(section, key), default)
+                cfg.set(section, key, default)
     return cfg
 
 
@@ -157,6 +176,8 @@ class App:
         # One screen for both, or hand-off? (see the module docstring)
         self.pi = None  # MopidyRemote when the Pi's own music is controlled from here
         self.pi_state = {}
+        self._pi_stops = 0  # "stop, the phone takes over" commands still on their way to Mopidy
+        self._pi_stopped_at = 0.0  # when the last one was done
         self.unified = True
         mopidy_argv = mopidyconf.service_command() if self.mopidy.enabled else None
         mopidy_files = mopidyconf.config_files(mopidy_argv) if self.mopidy.enabled else []
@@ -464,13 +485,25 @@ class App:
             self.pi.poke()
         else:
             self.pi.fast = False
-            self.pi.run(self.pi.stop_and_remember)
+            self._stop_pi()
             if play:
                 if self.phone and self.has_player:
                     self.bt.command("play", on_error=lambda _m: self.toast("Your phone didn't respond"))
                 else:
                     self.play_pause()
         self.request_render()
+
+    def _stop_pi(self):
+        self._pi_stops += 1
+
+        def done(_result):
+            self._pi_stops -= 1
+            self._pi_stopped_at = time.monotonic()
+
+        def failed(message):
+            done(None)
+            self.on_pi_error(message)
+        self.pi.run(self.pi.stop_and_remember, on_done=done, on_error=failed)
 
     def _pi_after_dac(self, fn, *args):
         """On the Mopidy worker: wait for the phone's audio to free the sound card, then run fn."""
@@ -494,12 +527,17 @@ class App:
             return
         playing = state.get("state") == "playing"
         if not self.mopidy.restoring:
-            if playing and self.source != "pi":
+            # "Playing", but read before our own Stop got there: that's the music the phone just took over from
+            old_news = self._pi_stops or state.get("read_at", 0) < self._pi_stopped_at
+            if playing and self.source != "pi" and old_news:
+                pass
+            elif playing and self.source != "pi":
                 log.info("Mopidy started playing (Iris?): switching to the Pi's music")
                 self.switch_to("pi", started_elsewhere=True)
             elif state.get("state") == "paused" and self.source == "bluetooth":
                 # A paused Mopidy keeps the sound card open, which would block the phone's audio.
-                self.pi.run(self.pi.stop_and_remember)
+                if not old_news:
+                    self._stop_pi()
         if playing:
             self.last_activity = time.monotonic()
         track = state.get("track")

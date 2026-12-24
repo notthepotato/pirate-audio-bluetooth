@@ -30,6 +30,7 @@ REGISTRY = os.path.join(STATE, "playlists.json")
 ICON_DIR = os.path.join(STATE, "playlist-icons")
 ICON_SIZE = 300
 MAX_ICON_BYTES = 10 * 2**20
+RETRY_S = 15 * 60  # Apple couldn't be reached (the Pi is offline?): try again after this long, then twice as long...
 REFETCH_MIN_S = 3600  # never read the same Apple playlist more often than this (except "Sync now")
 AFTER_UPLOAD_S = float(os.environ.get("PIRATE_SYNC_QUIET", "45"))  # quiet time after the last upload (env: tests)
 
@@ -178,6 +179,7 @@ class Syncer:
         self.sync_hours = sync_hours
         self._lock = threading.Lock()  # one sync at a time
         self._library_changed_at = 0.0
+        self._failed = {}  # playlist id -> (tries that failed in a row, when to try again)
         self._stop = threading.Event()
         self._wake = threading.Event()
 
@@ -209,13 +211,28 @@ class Syncer:
             for entry in self.registry.all():
                 if not entry.get("sync") or self._stop.is_set():
                     continue
-                due = time.time() - (entry.get("last_fetch") or 0) >= self.sync_hours * 3600
+                due = self._due(entry)
                 if due or changed > matched_for:
                     try:
                         self.sync(entry["id"], refetch=due)
                     except Exception:
                         log.exception("Syncing playlist %s failed", entry.get("name"))
             matched_for = max(matched_for, changed)
+
+    def _due(self, entry):
+        """Time to read this playlist from Apple again? Without Wi-Fi that can't work, and looking through
+        all the music every minute to find that out again would only cost battery."""
+        if time.monotonic() < self._failed.get(entry["id"], (0, 0.0))[1]:
+            return False
+        return time.time() - (entry.get("last_fetch") or 0) >= max(self.sync_hours * 3600, REFETCH_MIN_S)
+
+    def _note_fetch(self, playlist_id, worked):
+        if worked:
+            self._failed.pop(playlist_id, None)
+        else:
+            tries = self._failed.get(playlist_id, (0, 0.0))[0] + 1
+            wait = min(RETRY_S * 2 ** min(tries - 1, 10), max(self.sync_hours * 3600, REFETCH_MIN_S))
+            self._failed[playlist_id] = (tries, time.monotonic() + wait)
 
     def sync(self, playlist_id, refetch=False, force=False):
         """Bring one playlist's copy on the Pi up to date. Returns the updated entry."""
@@ -232,6 +249,7 @@ class Syncer:
                 try:
                     page = pl.parse_page(pl.fetch_page(entry.get("country", "us"), playlist_id))
                     tracks, fetched = page["tracks"], time.time()
+                    self._note_fetch(playlist_id, True)
                     note = (f"Apple's page lists {len(tracks)} of {page['reported']} songs; the rest can't be checked."
                             if page["reported"] and page["reported"] > len(tracks) else "")
                     self.registry.update(playlist_id, tracks=tracks, last_fetch=fetched, apple_name=page["name"],
@@ -242,6 +260,7 @@ class Syncer:
                         except pl.PlaylistError as err:
                             log.info("%s", err)
                 except pl.PlaylistError as err:
+                    self._note_fetch(playlist_id, False)
                     error = f"Couldn't read the playlist from Apple Music: {err}"
                     log.info("Playlist %r: %s", entry.get("name"), error)
             rows = pl.match(tracks, self.index.entries(), self.picks.load())

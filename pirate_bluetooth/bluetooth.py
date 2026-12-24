@@ -145,7 +145,7 @@ class BluetoothClient:
         self.present = False
         self.objects = {}
         self.pairing = False
-        self._drop_pending(reject=False)
+        self._drop_pending(reject=False, tell=True)
         self._started = False  # when bluetoothd comes back, reconnect like after power-on
         self._cancel_startup()
         self._stop_reconnecting()
@@ -233,7 +233,7 @@ class BluetoothClient:
                 # Someone ran `pirate-bluetooth pair` (or similar) - follow along on the screen.
                 log.info("Discoverable switched on from outside: pairing mode on")
                 self.start_pairing()
-            elif not changed["Discoverable"] and self.pairing:
+            elif not changed["Discoverable"] and self.pairing and not self._pending:
                 log.info("BlueZ ended discoverable mode")
                 self.stop_pairing()
         self._emit()
@@ -404,6 +404,9 @@ class BluetoothClient:
 
     def _pairing_timeout(self):
         self._pairing_source = 0
+        if self._pending:  # a code is on both screens right now: give it time to be answered
+            self._pairing_source = GLib.timeout_add_seconds(5, self._pairing_timeout)
+            return False
         log.info("Pairing mode timed out")
         self.stop_pairing()
         return False
@@ -414,7 +417,7 @@ class BluetoothClient:
             self._pairing_source = 0
         was = self.pairing
         self.pairing = False
-        self._drop_pending(reject=True)
+        self._drop_pending(reject=True, tell=True)
         adapter = self._adapter_path()
         if adapter:
             self._set(adapter, IFACE_ADAPTER, "Discoverable", GLib.Variant("b", False))
@@ -435,7 +438,8 @@ class BluetoothClient:
         else:
             invocation.return_dbus_error("org.bluez.Error.Rejected", "Rejected on the Pirate Audio")
 
-    def _drop_pending(self, reject: bool):
+    def _drop_pending(self, reject: bool, tell: bool = False):
+        """Forget the code that's waiting for an answer. tell: also take it off the screen."""
         if not self._pending:
             return
         invocation, _device, source = self._pending
@@ -443,6 +447,8 @@ class BluetoothClient:
         GLib.source_remove(source)
         if reject:
             invocation.return_dbus_error("org.bluez.Error.Rejected", "Pairing mode ended")
+        if tell:
+            self._on_agent("cancel", "", "")
 
     def _confirm_timeout(self):
         if self._pending:

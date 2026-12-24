@@ -362,7 +362,9 @@ class Watcher:
         self.scan = []
         self.scan_at = 0.0
         req = read_json(REQUEST_FILE) or {}
-        # Requests from before this start are done with (except a hotspot switched on by hand this boot)
+        # Requests from before this start are done with (except a hotspot switched on by hand this boot).
+        # New ones are recognised by a different time, not a later one: the Pi has no clock of its own, so
+        # without Wi-Fi it can start up with a time from before the last request.
         self.seen = {k: req.get(k, 0) for k in ("hotspot_at", "join_at", "scan_at")}
         self._last_written = None
         self._written_at = 0.0
@@ -396,16 +398,16 @@ class Watcher:
         on_wifi = bool(active and not ours and not other_ap)
 
         # Requests from the menu, the music page or the command line
-        if req.get("scan_at", 0) > self.seen["scan_at"]:
+        if req.get("scan_at") and req["scan_at"] != self.seen["scan_at"]:
             self.seen["scan_at"] = req["scan_at"]
             if not ours:
                 self._scan(rescan=True)
-        if req.get("join_at", 0) > self.seen["join_at"]:
+        if req.get("join_at") and req["join_at"] != self.seen["join_at"]:
             self.seen["join_at"] = req["join_at"]
-            self.seen["hotspot_at"] = max(self.seen["hotspot_at"], req.get("hotspot_at", 0))  # (part of the join)
+            self.seen["hotspot_at"] = req.get("hotspot_at", 0)  # (part of the join)
             self._join(device, req.get("join", ""), ours)
             return  # look again next time: everything may have changed
-        if req.get("hotspot_at", 0) > self.seen["hotspot_at"]:
+        if req.get("hotspot_at") and req["hotspot_at"] != self.seen["hotspot_at"]:
             self.seen["hotspot_at"] = req["hotspot_at"]
             self.failed_until = 0.0
             if req.get("hotspot") == "off" and ours:

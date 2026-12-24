@@ -1,6 +1,7 @@
 """Small wrappers around system tools: ALSA volume (amixer), Mopidy hand-off (systemctl --user)."""
 
 import glob
+import http.client
 import json
 import logging
 import os
@@ -262,7 +263,7 @@ class MopidyHandoff:
         try:
             with self._opener.open(req, timeout=timeout) as resp:
                 reply = json.loads(resp.read().decode("utf-8"))
-        except (OSError, ValueError) as err:
+        except (OSError, ValueError, http.client.HTTPException) as err:
             raise MopidyUnavailable(str(err)) from err
         if "error" in reply:
             raise MopidyUnavailable(f"{method}: {reply['error'].get('message', reply['error'])}")

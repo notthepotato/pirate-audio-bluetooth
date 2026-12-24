@@ -6,6 +6,7 @@ shuffle) and hands it to the main loop; commands run one at a time on a worker t
 never freezes the screen.
 """
 
+import http.client
 import json
 import logging
 import queue
@@ -73,7 +74,7 @@ class MopidyRemote:
         try:
             with self._opener.open(req, timeout=timeout) as resp:
                 reply = json.loads(resp.read().decode("utf-8"))
-        except (OSError, ValueError) as err:
+        except (OSError, ValueError, http.client.HTTPException) as err:  # (the last: Mopidy stopped mid-answer)
             log.debug("%s: %s", method, err)
             raise MopidyError("Mopidy isn't answering (is it still starting?)") from err
         if "error" in reply:
@@ -125,6 +126,10 @@ class MopidyRemote:
             except MopidyError:
                 state = {"available": False}
                 self._tlid = object()
+            except Exception:  # an answer that makes no sense mustn't end the polling for good
+                log.exception("Reading Mopidy's state failed")
+                state = {"available": False}
+                self._tlid = object()
             GLib.idle_add(_once(self._on_state, state))
             self._poke.wait(POLL_FAST_S if self.fast else POLL_SLOW_S)
             self._poke.clear()
@@ -140,8 +145,10 @@ class MopidyRemote:
                              for opt in ("repeat", "random", "single")}
             self._options["length"] = self.rpc("core.tracklist.get_length", timeout=3) or 0
         self._polls += 1
+        read_at = time.monotonic()  # before asking: whatever happens from here on may not be in the answer
         return {
             "available": True,
+            "read_at": read_at,
             "state": self.rpc("core.playback.get_state", timeout=3),
             "tlid": tlid,
             "track": self._track,

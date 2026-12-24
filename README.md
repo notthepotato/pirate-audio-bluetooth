@@ -183,6 +183,7 @@ With **Keep it in sync** ticked (it is by default), a saved playlist looks after
   follow on the Pi too.
 - **About a minute after new music arrives** (dropped on the page, or sent by the PC helper below), the Pi
   matches the playlist again and adds the songs that are now there. You don't have to save again.
+- Without internet it waits longer and longer between tries, so it doesn't use up the battery.
 - Clear matches and your picks go in; songs that need a pick or aren't on the Pi yet wait.
 
 **Your playlists on the Pi** on the music page lists them, with how many songs are there, **Sync now**,

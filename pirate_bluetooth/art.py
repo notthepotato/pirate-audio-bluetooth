@@ -17,11 +17,12 @@ import queue
 import re
 import threading
 import time
-import unicodedata
 import urllib.parse
 import urllib.request
 
 from gi.repository import GLib
+
+from .playlist import strip_accents
 
 log = logging.getLogger(__name__)
 
@@ -34,10 +35,15 @@ MAX_BYTES = 4 * 2**20
 
 
 def _norm(text):
-    text = unicodedata.normalize("NFKD", text or "").casefold()
+    text = strip_accents(text or "").casefold()
     text = re.sub(r"\s*[\(\[][^)\]]*[\)\]]", "", text)  # (Deluxe Edition), [Remastered] ...
     text = re.sub(r"\s+-\s+(single|ep)$", "", text)  # Apple Music's "Song - Single"
-    return re.sub(r"[^0-9a-z]+", " ", text).strip()
+    return re.sub(r"[\W_]+", " ", text).strip()
+
+
+def _name(text):
+    """For telling albums apart: like _norm, but names made of symbols only ("★") count too."""
+    return _norm(text) or (text or "").strip().casefold()
 
 
 def _similar(a, b):
@@ -77,7 +83,7 @@ class ArtLoader:
     def for_phone(self, artist, album, title, lookup=True):
         """The key for a phone song's album art. With lookup=False only a copy kept from before is used
         (the app waits a moment for the phone to send the picture itself before looking it up online)."""
-        key = "phone:" + hashlib.sha1(f"{_norm(artist)}|{_norm(album) or _norm(title)}".encode()).hexdigest()
+        key = "phone:" + hashlib.sha1(f"{_name(artist)}|{_name(album) or _name(title)}".encode()).hexdigest()
         if key in self._known or key in self._pending:
             return key
         path = self._cache_path(key)

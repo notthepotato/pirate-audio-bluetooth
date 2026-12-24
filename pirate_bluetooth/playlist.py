@@ -236,14 +236,19 @@ def _image_host_ok(url):
 
 
 # ==== comparing names ===========================================================================
+def strip_accents(text):
+    """é -> e, but letters of other scripts stay whole (Japanese が isn't か with an accent)."""
+    text = re.sub("[\u0300-\u036f]", "", unicodedata.normalize("NFKD", text))
+    return unicodedata.normalize("NFC", text)
+
+
 def _fold(text):
-    text = unicodedata.normalize("NFKD", text or "")
-    text = "".join(ch for ch in text if not unicodedata.combining(ch)).casefold()
+    text = strip_accents(text or "").casefold()
     return text.replace("&", " and ").replace("$", "s")
 
 
 def _words(text):
-    return re.findall(r"[0-9a-z]+", _fold(text))
+    return re.findall(r"[^\W_]+", _fold(text))
 
 
 def split_title(title, loose=False):
