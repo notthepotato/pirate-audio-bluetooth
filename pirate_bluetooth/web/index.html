@@ -382,7 +382,7 @@
     </form>
     <div id="wifiMsg" class="hidden" aria-live="polite"></div>
     <p class="note hidden" id="wifiLock">To change the Pi's Wi-Fi from here, connect to it through its hotspot or USB cable,
-      or give this page a password (settings.ini on the Pi, <code>[upload] password</code>).</p>
+      or set this page's password while you're connected that way (or over SSH: settings.ini, <code>[upload] password</code>).</p>
   </section>
 
   <section class="card" id="setCard">
@@ -944,7 +944,7 @@ async function loadSettings(data) {
     const fs = el("fieldset"); fs.append(el("legend", "", g));
     const fields = data.fields.filter((f) => f.group === g);
     if (g === "Wi-Fi hotspot" && fields.some((f) => f.locked))
-      fs.append(el("p", "setnote", "To change these, connect through the hotspot or USB cable, or give this page a password first."));
+      fs.append(el("p", "setnote", "To change these, connect through the hotspot or USB cable (or set this page's password while connected that way)."));
     else if (data.notes[g]) fs.append(el("p", "setnote", data.notes[g]));
     for (const f of fields) fs.append(setRow(f));
     form.append(fs);

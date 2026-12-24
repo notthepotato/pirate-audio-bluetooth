@@ -17,6 +17,7 @@ when you're connected through the Pi's hotspot or USB cable, sets up the Wi-Fi n
 import argparse
 import base64
 import configparser
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -49,6 +50,10 @@ REFUSED = {
 CHUNK = 1024 * 1024
 DRAIN_LIMIT = 16 * 1024 * 1024  # on a refusal, read up to this much so the browser gets the reason
 MAX_SC_BATCH = 500  # SoundCloud songs per "download these"
+# Half-uploaded files have names like these (see MusicStore.save and soundcloud.py)
+UNFINISHED = re.compile(r"^\..+\.(uploading-\d+-\d+|part)$")
+# A page password that somebody set over the network (see Handler._may_change_network)
+NETWORK_PASSWORD_FILE = os.path.expanduser("~/.local/state/pirate-bluetooth/password-set-over-network")
 LATENCY_FILE = os.environ.get("PIRATE_TEST_ROOT", "") + "/etc/default/pirate-bluetooth-latency"
 WEB_DIR = Path(__file__).with_name("web")
 
@@ -58,6 +63,7 @@ DEFAULTS = {
         "port": "6681",
         "music_dir": "~/Music",
         "password": "",
+        "names": "",
         "max_file_mb": "2048",
         "keep_free_mb": "500",
         "scan_delay": "8",
@@ -181,6 +187,10 @@ class MusicStore:
                         raise UploadError(400, "The upload was interrupted.")
                     fh.write(chunk)
                     remaining -= len(chunk)
+                # Onto the card before it gets its real name: a Pi that loses power right after an
+                # upload would otherwise keep an empty song that looks finished.
+                fh.flush()
+                os.fsync(fh.fileno())
             os.replace(tmp, target)
         except BaseException:
             try:
@@ -194,6 +204,20 @@ class MusicStore:
         self._recent_cache = (0.0, [])  # the song list just changed
         log.info("Saved %s (%d bytes)", target, length)
         return {"status": "saved", "kind": kind, "path": self._rel(target)}
+
+    def remove_unfinished(self) -> int:
+        """Deletes what uploads cut off by a power loss left behind. Only at start-up: later ones are in use."""
+        count = 0
+        for dirpath, dirnames, filenames in os.walk(self.root):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            for f in filenames:
+                if UNFINISHED.match(f):
+                    try:
+                        os.unlink(os.path.join(dirpath, f))
+                        count += 1
+                    except OSError as err:
+                        log.warning("Couldn't remove the unfinished upload %s: %s", f, err)
+        return count
 
     @staticmethod
     def _drain(length, read):
@@ -480,6 +504,7 @@ class Handler(BaseHTTPRequestHandler):
     store: MusicStore = None
     scanner: LibraryScanner = None
     password = ""
+    names = ()  # other names the Pi is reached by (settings.ini)
     iris_port = 6680
     index: playlist.LibraryIndex = None  # the Pi's songs, for the playlist check
     picks: playlist.Picks = None
@@ -530,13 +555,27 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         return False
 
+    def _own_name(self, host):
+        """Is this one of the Pi's own addresses: an IP, a plain name, or a name on a home network?
+
+        A web site can point a name of its own at your Pi, and its pages then count as "the same site"
+        in the browser. So names out on the internet don't count, unless settings.ini lists them."""
+        name = (urllib.parse.urlsplit("//" + host).hostname or "").rstrip(".").lower()
+        try:
+            ipaddress.ip_address(name)
+            return True
+        except ValueError:
+            pass
+        return bool(name) and ("." not in name or name in self.names or
+                               name.endswith((".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".fritz.box")))
+
     def _same_origin(self):
         """Refuse uploads started by other websites (a page elsewhere can't push files to your Pi)."""
+        host = self.headers.get("Host", "")
         origin = self.headers.get("Origin")
         if not origin:
             return True
-        host = self.headers.get("Host", "")
-        return urllib.parse.urlparse(origin).netloc == host
+        return urllib.parse.urlparse(origin).netloc == host and self._own_name(host)
 
     # -- routes --
     def do_GET(self):
@@ -967,7 +1006,9 @@ class Handler(BaseHTTPRequestHandler):
         services = settingsfile.write(changes, self.settings_path)
         log.info("Settings changed on the music page: %s", ", ".join(f"{s}.{k}" for s, k in changes))
         if ("upload", "password") in changes:
+            trusted = self._may_change_network()  # with the password as it was
             Handler.password = changes[("upload", "password")]
+            remember_network_password("" if trusted else Handler.password)
         if ("upload", "sync_hours") in changes:
             self.syncer.sync_hours = max(0.5, float(changes[("upload", "sync_hours")]))
         for unit in sorted(services):  # only if it's running: try-restart doesn't start a stopped service
@@ -999,11 +1040,18 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def _may_change_network(self):
-        return bool(self.password) or self._on_local_link()
+        """Through the hotspot or the USB cable, or with a page password. But not with one that somebody just
+        set over the network: then anyone there could give the page a password and use it to get in here."""
+        if self._on_local_link():
+            return True
+        return bool(self.password) and not is_network_password(self.password)
 
     def _network_info(self):
         st = network.read_status()
-        out = {"status": st, "saved": [], "around": [], "can_change": self._may_change_network(),
+        may_change = self._may_change_network()
+        if st and st.get("hotspot") and not may_change:  # not for everybody else on a shared Wi-Fi
+            st = {**st, "hotspot": {k: v for k, v in st["hotspot"].items() if k != "password"}}
+        out = {"status": st, "saved": [], "around": [], "can_change": may_change,
                "local": self._on_local_link(), "error": ""}
         if not st:
             out["error"] = "The Wi-Fi part of the add-on isn't running (pirate-bluetooth logs network)."
@@ -1020,7 +1068,8 @@ class Handler(BaseHTTPRequestHandler):
     def _network_action(self, path, body):
         if not self._may_change_network():
             raise UploadError(403, "To change the Pi's Wi-Fi from here, connect through its hotspot or USB cable, "
-                                   "or set a password for this page (settings.ini, [upload] password).")
+                                   "or set this page's password while you're connected that way (or in "
+                                   "settings.ini over SSH).")
         if path == "/api/network/hotspot":
             network.request(hotspot=bool(body.get("on")))
         elif path == "/api/network/auto":
@@ -1070,6 +1119,31 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+
+def _password_mark(password):
+    return hashlib.sha256(b"pirate-bluetooth page password\0" + password.encode("utf-8")).hexdigest()
+
+
+def remember_network_password(password):
+    """Notes that this password was set from the network ("": that it wasn't)."""
+    try:
+        if password:
+            os.makedirs(os.path.dirname(NETWORK_PASSWORD_FILE), exist_ok=True)
+            with open(NETWORK_PASSWORD_FILE, "w", encoding="utf-8") as fh:
+                fh.write(_password_mark(password) + "\n")
+        elif os.path.exists(NETWORK_PASSWORD_FILE):
+            os.unlink(NETWORK_PASSWORD_FILE)
+    except OSError as err:
+        log.warning("Couldn't note how the page's password was set: %s", err)
+
+
+def is_network_password(password):
+    try:
+        with open(NETWORK_PASSWORD_FILE, encoding="utf-8") as fh:
+            return hmac.compare_digest(fh.read().strip(), _password_mark(password))
+    except OSError:
+        return False
 
 
 def install_id(path=os.path.expanduser("~/.local/state/pirate-bluetooth/install-id")):
@@ -1138,6 +1212,10 @@ def main(argv=None):
     Handler.scanner = LibraryScanner(scan_cmd, up.getfloat("scan_delay"),
                                      mopidy_config_files(mopidy_argv) if mopidy_argv else None)
     Handler.password = up.get("password").strip()
+    Handler.names = tuple(n.strip().lower() for n in up.get("names").split(",") if n.strip())
+    unfinished = Handler.store.remove_unfinished()
+    if unfinished:
+        log.info("Removed %d unfinished upload%s (the power went off?)", unfinished, "" if unfinished == 1 else "s")
     Handler.iris_port = mopidy_http_port()
     rpc_url = cfg.get("mopidy", "rpc_url", fallback="") or f"http://127.0.0.1:{Handler.iris_port}/mopidy/rpc"
     # (staticmethod: a plain function stored on the class would get "self" as its first argument)

@@ -108,8 +108,8 @@ def validate(changes, may_change_wifi=True):
             raise SettingsError(f"Unknown setting: {fid}")
         section, key, kind, label, extra = spec[fid]
         if section == "wifi" and not may_change_wifi:
-            raise SettingsError("To change the hotspot from here, connect through its Wi-Fi or the USB cable, or "
-                                "give this page a password first.")
+            raise SettingsError("To change the hotspot from here, connect through its Wi-Fi or the USB cable "
+                                "(or set this page's password while connected that way).")
         text = "" if value is None else str(value)
         if "\n" in text or "\r" in text:
             raise SettingsError(f"{label}: one line only.")
@@ -184,6 +184,8 @@ def write(changes, path=SETTINGS):
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp, path)
     return {SERVICE_FOR[sec] for sec, _key2 in changes if sec in SERVICE_FOR} | (
         {"pirate-network"} if ("bluetooth", "name") in changes else set())

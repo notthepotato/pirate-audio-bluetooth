@@ -393,6 +393,8 @@ class Downloads:
                         self._set(tid, done=done)
                 if total and done != total:
                     raise SoundCloudError("The download stopped halfway. Try again.")
+                with open(tmp, "rb") as out:
+                    os.fsync(out.fileno())  # onto the card before it gets its real name
                 os.replace(tmp, final)
             finally:
                 if tmp.exists():

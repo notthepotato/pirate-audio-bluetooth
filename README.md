@@ -255,7 +255,8 @@ pin on early boards, the volume step, how often synced playlists are checked, a 
 the hotspot's name, password and timing. Save, and the part that uses them picks them up by itself (the
 screen program restarts for a few seconds; the music keeps playing). It edits
 `~/.config/pirate-bluetooth/settings.ini`, keeping your comments. The hotspot settings can only be seen and
-changed when you're connected through the hotspot or the USB cable (or the page has a password), so someone
+changed when you're connected through the hotspot or the USB cable, or with a page password that was set that
+way or in `settings.ini` (one set over a shared Wi-Fi protects the page, but doesn't open these up). So someone
 else on a shared Wi-Fi can't read the hotspot password or switch the Pi to another Wi-Fi.
 
 ### Download music from the Pi
@@ -276,6 +277,13 @@ a single song carries on where it stopped; a `.zip` has to start again.
 The page only works on your local network. If you use the Pi on shared Wi-Fi (campus, café…), set a password
 under `[upload]` in `settings.ini`, then run `systemctl --user restart pirate-upload`. The password protects
 downloads too.
+
+The page works at the Pi's IP address and its names on your network (`raspberrypi.local`...). If you reach the Pi
+by another name, such as a VPN's, list it under `names` in the same section, or uploads there are refused: web
+sites can otherwise pretend to be your Pi.
+
+If the power goes off during an upload, the half-finished file is removed the next time the Pi starts, and the
+songs that were already done are safe.
 
 ## Buttons
 
