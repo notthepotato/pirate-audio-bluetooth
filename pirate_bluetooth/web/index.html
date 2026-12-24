@@ -7,15 +7,15 @@
 <style>
   :root {
     --bg: #0b0d12; --panel: #141821; --panel-2: #1b202b; --line: #2a3140;
-    --text: #f2f4f8; --muted: #9aa3b5; --faint: #6b7385;
+    --text: #f2f4f8; --muted: #9aa3b5; --faint: #8b94a7;
     --accent: #6ea5ff; --accent-2: #8fbaff; --on-accent: #08111f; --ok: #6ee6aa; --warn: #ffd278; --bad: #ff7a7a;
     --radius: 14px;
   }
   @media (prefers-color-scheme: light) {
     :root {
       --bg: #f4f6fa; --panel: #ffffff; --panel-2: #eef1f6; --line: #d9dee8;
-      --text: #121620; --muted: #556074; --faint: #8a93a6;
-      --accent: #2f6fe0; --accent-2: #1f5bc4; --on-accent: #ffffff; --ok: #14915a; --warn: #a86a00; --bad: #c83434;
+      --text: #121620; --muted: #556074; --faint: #626c80;
+      --accent: #2f6fe0; --accent-2: #1f5bc4; --on-accent: #ffffff; --ok: #0f7a4a; --warn: #8f5a00; --bad: #c83434;
     }
   }
   * { box-sizing: border-box; }
@@ -232,6 +232,7 @@
     <a class="pill" id="iris" href="#" target="_blank" rel="noopener">Open Mopidy ↗</a>
   </header>
 
+  <main>
   <div id="drop">
     <svg width="54" height="54" viewBox="0 0 54 54" aria-hidden="true">
       <circle cx="27" cy="27" r="26" fill="var(--panel-2)"/>
@@ -250,8 +251,8 @@
     <input type="file" id="folder" webkitdirectory multiple>
   </div>
 
-  <section class="card hidden" id="queueCard" aria-live="polite">
-    <h2><span class="grow" id="queueTitle">Uploading</span>
+  <section class="card hidden" id="queueCard">
+    <h2><span class="grow" id="queueTitle" role="status">Uploading</span>
       <button class="link hidden" id="retry">Retry failed</button>
       <button class="link" id="cancel">Cancel</button></h2>
     <div class="bar" id="totalBar"><i></i></div>
@@ -395,6 +396,7 @@
 
   <p class="hint" id="where">Songs are saved in the Music folder on the Pi. In Mopidy, find them under
     Browse → Local media (or Files).</p>
+  </main>
 </div>
 
 <script>
@@ -1077,23 +1079,33 @@ async function fromDataTransfer(dt) {
 }
 
 // ---------- queue ----------
-function addFiles(items) {
-  if (!info) return;
+async function addFiles(items) {
+  if (!items.length) return;                       // something that isn't a file was dropped
+  if (!info && !(await refreshStatus())) {
+    $("queueCard").classList.remove("hidden");
+    $("queueTitle").textContent = "Can't reach the Pi right now. Try again in a moment.";
+    return;
+  }
   const audio = new Set(info.audio), extra = new Set(info.extra);
-  const known = new Set(queue.map((q) => q.path));
+  const known = new Map(queue.map((q) => [q.path, q]));
   let junk = 0;
   items.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
   let budget = info.free - info.keep_free - queue.filter((q) => q.state === "waiting").reduce((s, q) => s + q.size, 0);
   for (const { file, path } of items) {
     const name = path.split("/").pop(), e = ext(name);
-    if (isJunk(name) || known.has(path)) { junk++; continue; }
+    if (isJunk(name)) { junk++; continue; }
+    const before = known.get(path);
+    if (before) {
+      if (["waiting", "uploading"].includes(before.state)) continue;
+      before.row.remove(); queue.splice(queue.indexOf(before), 1);   // cancelled or done earlier: go again
+    }
     const q = { file, path, size: file.size, state: "waiting", sent: 0, why: "" };
     if (info.refused[e]) { q.state = "refused"; q.why = info.refused[e]; }
     else if (!audio.has(e) && !extra.has(e)) { junk++; continue; }
     else if (file.size > info.max_file) { q.state = "refused"; q.why = `Too big (limit ${fmtBytes(info.max_file)}).`; }
     else if (file.size > budget) { q.state = "refused"; q.why = "Not enough free space on the Pi."; }
     else budget -= file.size;
-    known.add(path); queue.push(q); drawRow(q);
+    known.set(path, q); queue.push(q); drawRow(q);
   }
   if (junk) queue.skippedJunk = (queue.skippedJunk || 0) + junk;
   $("queueCard").classList.remove("hidden");
@@ -1166,7 +1178,8 @@ function updateSummary() {
   const busy = active.size > 0 || n("waiting") > 0;
   $("totalBar").firstChild.style.width = (total ? 100 * sent / total : 100) + "%";
   $("totalBar").classList.toggle("ok", !busy && !n("failed"));
-  $("queueTitle").textContent = busy ? "Uploading" : "Upload finished";
+  const title = busy ? "Uploading" : n("cancelled") ? "Upload cancelled" : "Upload finished";
+  if ($("queueTitle").textContent !== title) $("queueTitle").textContent = title;  // read out only when it changes
   const bits = [busy ? `${finishedCount} of ${real.length} files · ${fmtBytes(sent)} of ${fmtBytes(total)}`
                      : `${n("saved")} added` + (n("exists") ? `, ${n("exists")} already on the Pi` : "")];
   if (n("refused")) bits.push(`${n("refused")} skipped`);
