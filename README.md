@@ -298,7 +298,9 @@ songs that were already done are safe.
 The buttons control whatever is on screen: your phone (its name is shown at the top) or the Pi's own music
 (*Pi music* at the top, with ↻ for repeat and ⇄ for shuffle). Volume is like Pimoroni's: for the Pi's
 music, B and Y change Mopidy's volume (the same one Iris shows); for the phone they turn the headphone amp
-up and down, separately from the phone's own volume.
+up and down, separately from the phone's own volume. Both use the same scale, so 40% is about as loud from
+the phone as from the Pi. The phone's sound can go past 100%, up to 200% (the orange mark on the bar is
+100%). Very loud songs can distort up there; `max` under `[volume]` in `settings.ini` sets how far it goes.
 
 - **Code screen:** **A** accepts, **B** cancels.
 - **Info screen:** **X** pairs a new phone, **A** closes it.
@@ -434,6 +436,9 @@ After editing, run `systemctl --user restart pirate-bluetooth`.
   shows what happened.
 - **Connected, but no sound.** Press Y a few times (headphone volume) and check the phone's volume. Then check
   `systemctl status pirate-bluealsa pirate-bluealsa-aplay`.
+- **The phone is quieter than the Pi's music.** Turn the phone's own volume all the way up first, then use
+  **Y**, which goes past 100% for the phone. (Versions before 1.4.6 were much quieter over Bluetooth at the
+  same percentage: run `bash install.sh` again to update.)
 - **Y does nothing.** Boards made before 23 January 2020 use BCM 20. Set `y_pin = 20` in `settings.ini`.
 - **Picture upside down.** Set `rotation = 270` in `settings.ini`.
 - **The music page doesn't open.** Check that your PC or phone is on the same Wi-Fi as the Pi, and try the IP
@@ -488,7 +493,7 @@ bash uninstall.sh --purge   # also removes settings.ini and the extra packages i
 |---|---|---|
 | BlueALSA package (Bluetooth audio) | `bluez-alsa-utils`, only if missing | removed |
 | Bluetooth audio services | `pirate-bluealsa`, `pirate-bluealsa-aplay` | removed |
-| "Pirate Headphone" volume control | a marked block in `/etc/asound.conf` (backed up) | removed |
+| "Pirate Volume" volume control | a marked block in `/etc/asound.conf` (backed up) | removed |
 | Audio delay setting | `/etc/default/pirate-bluetooth-latency` | removed |
 | Shows up as headphones on phones | one line in `/etc/bluetooth/main.conf` (backed up) | original line put back |
 | Album art over Bluetooth (Trixie) | `Experimental = true` in `/etc/bluetooth/main.conf`; packages `bluez-obexd`, `dbus-user-session` (if missing) | line removed; packages removed with `--purge` |

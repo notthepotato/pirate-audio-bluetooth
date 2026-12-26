@@ -428,7 +428,7 @@ elif [ "$LINGER" != "yes" ]; then
 fi
 
 CHANGES+=("add BlueALSA services 'pirate-bluealsa' and 'pirate-bluealsa-aplay' (receive phone audio, play it on the Pirate Audio)")
-CHANGES+=("add a 'Pirate Headphone' volume control to $ASOUND_CONF (a marked block; backed up)")
+CHANGES+=("add a 'Pirate Volume' volume control to $ASOUND_CONF (a marked block; backed up)")
 if [ -n "$LATENCY" ] || [ ! -f "$LATENCY_FILE" ]; then
     CHANGES+=("set the Bluetooth audio delay to '${LATENCY:-normal}' in $LATENCY_FILE")
 fi
@@ -702,7 +702,7 @@ for unit in bluealsa.service bluealsa-aplay.service; do
     fi
 done
 
-step "Pirate Headphone volume control"
+step "Headphone volume control"
 if [ -f "$ASOUND_CONF" ]; then
     sudo cp "$ASOUND_CONF" "$ASOUND_CONF.backup-$DATESTAMP"
     sudo sed -i '/^# >>> pirate-bluetooth >>>$/,/^# <<< pirate-bluetooth <<<$/d' "$ASOUND_CONF"
@@ -757,6 +757,8 @@ if [ -f "$CONF_DIR/settings.ini" ]; then
 else
     fill_settings < "$SCRIPT_DIR/config/settings.ini" > "$CONF_DIR/settings.ini"
 fi
+# Up to 1.4.5 the volume control had another name and range
+sed -i 's/^control = Pirate Headphone[[:space:]]*$/control = Pirate Volume/' "$CONF_DIR/settings.ini"
 # settings.ini from an earlier version: add the sections it doesn't have yet, keep everything else
 for section in upload wifi; do
     if ! grep -q "^\[$section\]" "$CONF_DIR/settings.ini"; then

@@ -4,6 +4,7 @@ import glob
 import http.client
 import json
 import logging
+import math
 import os
 import sys
 import re
@@ -77,18 +78,37 @@ def wait_dac_free(timeout=4.0, card=None) -> bool:
     return True
 
 
+# config/asound-pirate.conf: -53 to +10.75 dB in 256 levels, so exactly 0.25 dB each (ALSA stores the step
+# in whole 1/100 dB; anything else would make amixer's dB values drift away from the real ones).
+DB_STEP = 0.25
+MAX_VOLUME = 300  # %; +9.5 dB, inside the control's range
+
+
+def percent_to_db(pct) -> float:
+    """The same scale as Mopidy's volume, so 40% is as loud from the phone as from the Pi's music."""
+    return 20 * math.log10(pct / 100)
+
+
+def db_to_percent(db) -> int:
+    return 0 if db == -math.inf else round(100 * 10 ** (db / 20))
+
+
 class HeadphoneVolume:
     """The 'volume knob' on the Pirate Audio: an ALSA softvol control in front of the DAC.
 
-    It is separate from the phone's own volume, like the volume knob on a headphone amp.
+    It is separate from the phone's own volume, like the volume knob on a headphone amp. 100% passes the
+    phone's sound on as it is; above that it's made louder (very loud songs can distort there).
     """
 
-    def __init__(self, control="Pirate Headphone", card="auto", device="pirate_out",
-                 state_file=None):
+    def __init__(self, control="Pirate Volume", card="auto", device="pirate_out",
+                 state_file=None, maximum=200):
         self.control = control
         self._card = None if card == "auto" else card
         self.device = device
         self.state_file = state_file
+        self.maximum = max(100, min(MAX_VOLUME, int(maximum)))
+        self._restored = False
+        self._lock = threading.RLock()
 
     @property
     def card(self) -> Optional[str]:
@@ -101,44 +121,75 @@ class HeadphoneVolume:
             return None
         return _run(["amixer", "-c", self.card, *args], timeout=5)
 
-    def get(self) -> Optional[int]:
+    def _read_db(self) -> Optional[float]:
+        """The control's level in dB (-inf at its bottom, which is silent), or None if it isn't there."""
         res = self._amixer("sget", self.control)
         if res is None or res.returncode != 0:
             return None
-        m = re.search(r"\[(\d+)%\]", res.stdout)
-        return int(m.group(1)) if m else None
+        if re.search(r":\s*(?:Playback\s+)?0 \[", res.stdout):
+            return -math.inf
+        m = re.search(r"\[(-?\d+(?:\.\d+)?)dB\]", res.stdout)
+        return float(m.group(1)) if m else None
+
+    def _write(self, pct) -> bool:
+        level = "0%" if pct <= 0 else f"{percent_to_db(pct):.2f}dB"
+        res = self._amixer("-q", "--", "sset", self.control, level)  # "--": the level can start with a minus
+        return res is not None and res.returncode == 0
+
+    def get(self) -> Optional[int]:
+        with self._lock:
+            db = self._read_db()
+            if db is None:
+                return None
+            # The control moves in small dB steps; show the number that was picked if that's where it is
+            saved = self._load()
+            if saved is not None and (saved <= 0 and db == -math.inf
+                                      or saved > 0 and abs(percent_to_db(saved) - db) <= DB_STEP):
+                return saved
+            return max(0, min(self.maximum, db_to_percent(db)))
 
     def set(self, pct: int) -> Optional[int]:
-        pct = max(0, min(100, int(pct)))
-        res = self._amixer("-q", "sset", self.control, f"{pct}%")
-        if res is None or res.returncode != 0:
-            return None
-        self._save(pct)
-        return self.get()
+        with self._lock:
+            pct = max(0, min(self.maximum, int(pct)))
+            if not self._write(pct):
+                return None
+            self._restored = True
+            self._save(pct)
+            return self.get()
 
     def change(self, delta: int) -> Optional[int]:
-        sign = "+" if delta > 0 else "-"
-        res = self._amixer("-q", "sset", self.control, f"{abs(int(delta))}%{sign}")
-        if res is None or res.returncode != 0:
-            return None
-        value = self.get()
-        if value is not None:
-            self._save(value)
-        return value
+        with self._lock:
+            self.restore()
+            now = self.get()
+            return None if now is None else self.set(now + int(delta))
+
+    def restore(self) -> bool:
+        """Put the remembered volume back, once, as soon as the control exists."""
+        with self._lock:
+            if self._read_db() is None:
+                return False
+            if not self._restored:
+                saved = self._load()
+                if saved is None:
+                    self._restored = True
+                else:
+                    self.set(saved)
+            return True
+
+    def restore_when_ready(self, timeout=10.0):
+        """The phone started playing: its audio creates the control if nothing has yet (Mopidy had the DAC)."""
+        deadline = time.monotonic() + timeout
+        while not self.restore() and time.monotonic() < deadline:
+            time.sleep(0.1)
 
     def ensure_control(self) -> bool:
         """A softvol control only exists after its PCM has been opened once (e.g. after boot)."""
-        if self.get() is not None:
+        if self.restore():
             return True
         log.info("Creating the '%s' mixer by opening %s once", self.control, self.device)
         _run(["aplay", "-q", "-D", self.device, "-d", "1", "-f", "S16_LE", "-r", "44100",
               "-c", "2", "/dev/zero"], timeout=8)
-        if self.get() is None:
-            return False
-        saved = self._load()
-        if saved is not None:
-            self.set(saved)
-        return True
+        return self.restore()
 
     def _save(self, pct):
         if not self.state_file:

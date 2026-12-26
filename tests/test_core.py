@@ -39,7 +39,7 @@ repository.GLib, repository.Gio = glib, mock.MagicMock()
 gi = types.ModuleType("gi")
 gi.repository = repository
 with mock.patch.dict(sys.modules, {"gi": gi, "gi.repository": repository}):
-    from pirate_bluetooth import app, art, bluetooth, mopidy, network, playlist, playsync
+    from pirate_bluetooth import app, art, bluetooth, mopidy, network, playlist, playsync, system
 
 
 class Switching(unittest.TestCase):
@@ -292,6 +292,74 @@ class SyncWithoutInternet(unittest.TestCase):
                 syncer.sync("pl.abc", refetch=True, force=True)    # "Sync now" doesn't wait
             self.assertEqual(syncer._failed, {})
             self.assertFalse(syncer._due(entry))
+
+
+class HeadphoneVolumeTest(unittest.TestCase):
+    """The phone's volume, against a stand-in for amixer that has the control's real range and steps."""
+
+    def setUp(self):
+        conf = (Path(__file__).parent.parent / "config" / "asound-pirate.conf").read_text()
+        value = lambda key: float(system.re.search(rf"^\s*{key} (\S+)", conf, system.re.M).group(1))
+        self.low, self.steps = value("min_dB"), value("resolution") - 1
+        self.step = (value("max_dB") - self.low) / self.steps
+        self.raw = None  # no control until something opens the sound card
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        patch = mock.patch.object(system, "_run", self.run_tool)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def volume(self, **kw):
+        return system.HeadphoneVolume(card="x", state_file=os.path.join(self.dir.name, "volume"), **kw)
+
+    def run_tool(self, cmd, timeout=10):
+        if cmd[0] == "aplay":
+            self.raw = self.raw if self.raw is not None else round(-self.low / self.step)
+        elif self.raw is None:
+            return mock.Mock(returncode=1, stdout="")
+        elif "sset" in cmd:
+            level = cmd[-1]
+            self.assertIn("--", cmd)
+            self.raw = 0 if level == "0%" else int((float(level[:-2]) - self.low) / self.step + 1e-6)
+            self.assertTrue(0 <= self.raw <= self.steps)
+        db = self.low + (self.raw or 0) * self.step
+        return mock.Mock(returncode=0, stdout=f"  Front Left: {self.raw} [50%] [{db:.2f}dB]\n")
+
+    def db(self):
+        return self.low + self.raw * self.step
+
+    def test_steps_are_exact(self):
+        self.assertAlmostEqual(self.step, system.DB_STEP)
+        self.assertLess(system.percent_to_db(system.MAX_VOLUME), self.low + self.step * self.steps)
+
+    def test_as_loud_as_mopidy_at_the_same_number(self):
+        v = self.volume()
+        self.assertTrue(v.ensure_control())
+        self.assertEqual(v.get(), 100)
+        for pct, db in ((100, 0), (50, -6.02), (40, -7.96), (10, -20), (200, 6.02)):
+            self.assertEqual(v.set(pct), pct)
+            self.assertAlmostEqual(self.db(), db, delta=0.26)
+
+    def test_buttons_go_all_the_way_up_and_down(self):
+        v = self.volume()
+        v.ensure_control()
+        seen = [v.change(5) for _ in range(21)]
+        self.assertEqual(seen, list(range(105, 201, 5)) + [200])
+        seen = [v.change(-5) for _ in range(41)]
+        self.assertEqual(seen, list(range(195, -1, -5)) + [0])
+        self.assertEqual(self.raw, 0)
+        self.assertEqual(v.change(5), 5)
+        self.assertEqual(self.volume(maximum=100).set(150), 100)
+
+    def test_remembered_volume_comes_back_when_the_phone_opened_the_card(self):
+        self.volume_file = Path(self.dir.name, "volume")
+        self.volume_file.write_text("40")
+        v = self.volume()
+        self.assertFalse(v.restore())
+        self.run_tool(["aplay"])  # bluealsa-aplay made the control, at 100%
+        v.restore_when_ready()
+        self.assertEqual(v.get(), 40)
+        self.assertAlmostEqual(self.db(), -7.96, delta=0.26)
 
 
 class OddNamesOnTheScreen(unittest.TestCase):

@@ -37,7 +37,8 @@ DEFAULTS = {
                   "auto_pair_if_none": "yes", "handback_after": "60", "bus": "system"},
     "display": {"rotation": "90", "spi_mhz": "80", "sleep_after": "120"},
     "buttons": {"y_pin": "24", "hold_time": "0.7"},
-    "volume": {"step": "5", "card": "auto", "control": "Pirate Headphone", "device": "pirate_out"},
+    "volume": {"step": "5", "card": "auto", "control": "Pirate Volume", "device": "pirate_out",
+               "max": "200"},
     "mopidy": {"handoff": "auto", "rpc_url": "http://127.0.0.1:6680/mopidy/rpc"},
     "upload": {"enabled": "yes", "port": "6681"},
 }
@@ -142,6 +143,7 @@ class App:
             card=cfg.get("volume", "card"),
             device=cfg.get("volume", "device"),
             state_file=os.path.join(STATE_DIR, "volume"),
+            maximum=cfg.getint("volume", "max"),
         )
         self.mopidy = MopidyHandoff(mode=args.mopidy or cfg.get("mopidy", "handoff"),
                                     rpc_url=cfg.get("mopidy", "rpc_url"),
@@ -628,6 +630,8 @@ class App:
             self.last_playing_at = now
             self.play_pending_until = 0.0
             self.set_last_used("phone")
+            if not was_playing:
+                threading.Thread(target=self.volume.restore_when_ready, daemon=True).start()
             if self.pi and self.source != "bluetooth" and not was_playing:
                 self.switch_to("bluetooth", play=False)  # music started on the phone: it takes over
         if "Connecting" in changes:
@@ -784,7 +788,7 @@ class App:
             self.toast("Volume control isn't ready yet")
             threading.Thread(target=self.volume.ensure_control, daemon=True).start()
             return
-        self.show_overlay(("volume", value, "Headphones"), 1.6)
+        self.show_overlay(("volume", value, "Headphones", self.volume.maximum), 1.6)
 
     # == the music menu ===============================================================
     def _root_items(self):

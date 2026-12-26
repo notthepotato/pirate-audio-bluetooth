@@ -1,5 +1,5 @@
 # Installed by the Pirate Audio Bluetooth add-on (removed by its uninstall.sh).
-# Plays Bluetooth audio into the Pirate Audio DAC through the "Pirate Headphone" volume control.
+# Plays Bluetooth audio into the Pirate Audio DAC through the "Pirate Volume" volume control.
 # It only opens the DAC while audio is actually arriving, so Mopidy can use it the rest of the time.
 [Unit]
 Description=BlueALSA player for the Pirate Audio DAC
@@ -12,7 +12,7 @@ Type=simple
 # How much audio is buffered on the Pi, i.e. how far the sound lags behind the phone.
 # Change it with:  pirate-bluetooth latency low|normal|safe
 EnvironmentFile=-/etc/default/pirate-bluetooth-latency
-ExecStart=@APLAY@ $PIRATE_LATENCY_OPTS --pcm=pirate_out --mixer-device=hw:@CARD@ "--mixer-name=Pirate Headphone" --single-audio
+ExecStart=@APLAY@ $PIRATE_LATENCY_OPTS --pcm=pirate_out --mixer-device=hw:@CARD@ "--mixer-name=Pirate Volume" --single-audio
 Restart=on-failure
 RestartSec=2
 CapabilityBoundingSet=

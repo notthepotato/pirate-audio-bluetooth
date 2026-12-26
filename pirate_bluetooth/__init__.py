@@ -1,3 +1,3 @@
 """Bluetooth receiver add-on for Pimoroni Pirate Audio: now-playing screen, pairing and buttons."""
 
-__version__ = "1.4.5"
+__version__ = "1.4.6"

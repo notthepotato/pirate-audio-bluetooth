@@ -104,7 +104,7 @@ for unit in $DISABLED_UNITS; do  # units from a package we didn't remove go back
 done
 
 if [ -f "$ASOUND_CONF" ]; then
-    inform "Removing the Pirate Headphone volume control from $ASOUND_CONF"
+    inform "Removing the headphone volume control from $ASOUND_CONF"
     sudo sed -i '/^# >>> pirate-bluetooth >>>$/,/^# <<< pirate-bluetooth <<<$/d' "$ASOUND_CONF"
     if [ "$ASOUND_CREATED" = "yes" ] && ! grep -q '[^[:space:]]' "$ASOUND_CONF"; then
         sudo rm -f "$ASOUND_CONF"

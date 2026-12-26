@@ -562,7 +562,8 @@ class Renderer:
         layer = Image.new("RGBA", frame.size, (0, 0, 0, 0))
         d = ImageDraw.Draw(layer)
         if overlay[0] == "volume":
-            pct = max(0, min(100, int(overlay[1])))
+            top = overlay[3] if len(overlay) > 3 else 100
+            pct = max(0, min(top, int(overlay[1])))
             d.rounded_rectangle((20, 86, 220, 152), radius=14, fill=(0, 0, 0, 200))
             f = self.fonts.get(13, bold=True)
             d.text((36, 98), overlay[2] if len(overlay) > 2 else "Headphones", font=f, fill=TEXT)
@@ -570,8 +571,11 @@ class Renderer:
             d.text((204 - _text_width(d, t, f), 98), t, font=f, fill=TEXT)
             d.rounded_rectangle((36, 124, 204, 134), radius=5, fill=(80, 84, 94, 255))
             if pct > 0:
-                d.rounded_rectangle((36, 124, 36 + int(168 * pct / 100), 134), radius=5,
+                d.rounded_rectangle((36, 124, 36 + int(168 * pct / top), 134), radius=5,
                                     fill=(255, 255, 255, 255))
+            if top > 100:  # a mark at 100%: louder than the phone sends it from there on
+                x = 36 + int(168 * 100 / top)
+                d.rectangle((x, 120, x + 1, 138), fill=(255, 176, 64, 255))
         elif overlay[0] == "toast":
             f = self.fonts.get(14, bold=True)
             lines = _wrap(d, str(overlay[1]), f, 184, max_lines=3)
